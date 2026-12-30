@@ -115,16 +115,13 @@
 //   return <div ref={box} className="fill" />;
 // }
 
-
-
-
 "use client";
 import { useEffect, useRef } from "react";
 import type { Map as MapboxMap, GeoJSONSource } from "mapbox-gl";
-// @ts-expect-error CSS side-effect imports are handled by the bundler.
+// @ts-ignore -- CSS is handled by the framework, not TypeScript.
 import "mapbox-gl/dist/mapbox-gl.css";
 import { CONFIG, LngLat } from "@/config";
-import { fetchRoute, geo, track, heading, ease, wait } from "@/lib/route";
+import { fetchRoute, geo, track, heading, wait } from "@/lib/route";
 
 interface Props {
   play: boolean;
@@ -133,7 +130,7 @@ interface Props {
   onFail: () => void;
 }
 
-export default function Journey({ play, onBloom, onDone, onFail }: Props) {
+export default function Journey({ play, onDone, onFail }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const map = useRef<MapboxMap | null>(null);
   const line = useRef<LngLat[]>([]);
@@ -162,12 +159,14 @@ export default function Journey({ play, onBloom, onDone, onFail }: Props) {
         container: box.current!,
         style: "mapbox://styles/mapbox/standard",
         center: route[0],
-        zoom: 11, // start high above Lagos
+        zoom: 1, // start high above Lagos
         pitch: 0,
         interactive: false,
         config: {
           basemap: {
             lightPreset: "night",
+            theme: "monochrome", // near-black map
+            showRoadLabels: true, // street names
             show3dObjects: true,
             showPointOfInterestLabels: false,
             showTransitLabels: false,
@@ -200,6 +199,32 @@ export default function Journey({ play, onBloom, onDone, onFail }: Props) {
             "line-width": w,
             "line-opacity": o,
             "line-emissive-strength": 1,
+          },
+        }),
+      );
+      // The travelling light: wide glow, inner halo, bright core
+      m.addSource("light", {
+        type: "geojson",
+        data: { type: "Point", coordinates: route[0] },
+      });
+      (
+        [
+          ["#ee762c", 38, 0.55, 1],
+          ["#ffd29a", 18, 0.85, 0.7],
+          ["#ffffff", 7, 1, 0.1],
+        ] as const
+      ).forEach(([c, r, o, blur], i) =>
+        m.addLayer({
+          id: `light${i}`,
+          type: "circle",
+          source: "light",
+          slot: "top",
+          paint: {
+            "circle-color": c,
+            "circle-radius": r,
+            "circle-opacity": o,
+            "circle-blur": blur,
+            "circle-emissive-strength": 1,
           },
         }),
       );
@@ -262,23 +287,28 @@ export default function Journey({ play, onBloom, onDone, onFail }: Props) {
       const step = (now: number) => {
         if (dead.current) return done();
         t0 ??= now;
-        const t = Math.min(1, (now - t0) / 5000),
-          e = ease(t);
+        const t = Math.min(1, (now - t0) / 10000), // drive time in ms: higher is slower
+          e = 0.5 - Math.cos(Math.PI * t) / 2; // gentle start and stop
         const { p, i } = at(total * e),
           q = at(Math.min(total, total * e + total * 0.05)).p;
         const aim = heading(p, q);
-        if (t < 0.9) bear += (((aim - bear + 540) % 360) - 180) * 0.08;
+        if (t < 0.9) bear += (((aim - bear + 540) % 360) - 180) * 0.04;
         m.jumpTo({ center: p, bearing: bear, pitch: 65, zoom: 17 });
         (m.getSource("route") as GeoJSONSource).setData(
           geo([...pts.slice(0, i), p]),
         );
+        (m.getSource("light") as GeoJSONSource).setData({
+          type: "Point",
+          coordinates: p,
+        });
         if (t < 1) requestAnimationFrame(step);
         else done();
       };
       requestAnimationFrame(step);
     });
     if (dead.current) return;
-    // 2. Zoom in on the church
+
+    // 3. Zoom in on the church
     m.easeTo({
       center: CONFIG.END.coords,
       zoom: 18.6,
@@ -286,18 +316,30 @@ export default function Journey({ play, onBloom, onDone, onFail }: Props) {
       bearing: m.getBearing() + 30,
       duration: 1800,
     });
-    await wait(1100);
-    // 3. Light blooms from the church: night -> dusk -> dawn -> day
-    onBloom();
-    for (const p of ["dusk", "dawn", "day"]) {
-      if (dead.current) return;
-      m.setConfigProperty("basemap", "lightPreset", p);
-      await wait(350);
-    }
-    await wait(1500);
+    await wait(1800);
+    if (dead.current) return;
+
+    // 4. Stay in night mode and circle the church while the light pulses
+    m.easeTo({
+      center: CONFIG.END.coords,
+      bearing: m.getBearing() + 100,
+      duration: 6000,
+      easing: (t) => t,
+    });
+    const began = performance.now();
+    const pulse = (now: number) => {
+      if (dead.current || now - began > 6000) return;
+      m.setPaintProperty(
+        "light0",
+        "circle-radius",
+        48 + 18 * Math.sin((now - began) / 300),
+      );
+      requestAnimationFrame(pulse);
+    };
+    requestAnimationFrame(pulse);
+    await wait(6000);
     if (!dead.current) onDone();
   }
 
   return <div ref={box} className="fill" />;
 }
-
